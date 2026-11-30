@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <tlhelp32.h>
 
 // Variables de inicializacion de Chrome
 #define CHROME_PATH "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"
@@ -124,6 +125,44 @@ void close_log() {
         fclose(g_log_file);
         g_log_file = NULL;
     }
+}
+
+// Devuelve TRUE si la ventana pertenece al proceso chrome.exe.
+// Otras apps (Claude, VS Code, Copilot...) también usan la clase Chrome_WidgetWin_1
+// y no deben cerrarse ni redimensionarse.
+BOOL is_chrome_window(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0) return FALSE;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return FALSE;
+    PROCESSENTRY32 pe;
+    pe.dwSize = sizeof(pe);
+    BOOL found = FALSE;
+    if (Process32First(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == pid) {
+                found = (_stricmp(pe.szExeFile, "chrome.exe") == 0);
+                break;
+            }
+        } while (Process32Next(snap, &pe));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+// Devuelve la ventana visible de Chrome más arriba en el orden Z
+HWND find_chrome_window() {
+    HWND h = GetTopWindow(NULL);
+    while (h != NULL) {
+        char cls[256] = {0};
+        GetClassName(h, cls, sizeof(cls));
+        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) && is_chrome_window(h)) {
+            return h;
+        }
+        h = GetNextWindow(h, GW_HWNDNEXT);
+    }
+    return NULL;
 }
 
 // Función para verificar si una ventana específica está activa
@@ -336,7 +375,7 @@ BOOL retry_action(BOOL (*action)(), const char* actionName) {
 BOOL CALLBACK CloseChromeWindows(HWND hwnd, LPARAM lParam) {
     char className[256];
     GetClassName(hwnd, className, sizeof(className));
-    if (strcmp(className, "Chrome_WidgetWin_1") == 0) {
+    if (strcmp(className, "Chrome_WidgetWin_1") == 0 && is_chrome_window(hwnd)) {
         SendMessage(hwnd, WM_CLOSE, 0, 0);
         Sleep(WAIT_TIME);
     }
@@ -345,6 +384,11 @@ BOOL CALLBACK CloseChromeWindows(HWND hwnd, LPARAM lParam) {
 
 // Función para verificar si VMware está en ejecución
 BOOL is_vmware_running() {
+    // Ventana principal de VMware Workstation 17 (clase VMUIFrame)
+    if (FindWindow("VMUIFrame", NULL) != NULL) {
+        return TRUE;
+    }
+
     HWND hwnd = FindWindow("VMwareUnityHostWndClass", NULL);
     if (hwnd != NULL) {
         return TRUE;
@@ -397,8 +441,11 @@ BOOL maximize_window() {
     HWND hwnd = GetForegroundWindow();
     if (hwnd == NULL) return FALSE;
     
-    WORD keys[] = {VK_LWIN, VK_UP}; // Win + Up
-    BOOL result = press_key_combination(keys, 2);
+    // Win + Up sobre una ventana ya maximizada la acopla a media pantalla y abre
+    // el asistente de acoplamiento de Windows 11, por eso se maximiza directamente.
+    log_message("Maximizando ventana");
+    ShowWindow(hwnd, SW_MAXIMIZE);
+    Sleep(WAIT_TIME);
     
     // Verificar que la ventana se maximizó
     WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
@@ -407,33 +454,109 @@ BOOL maximize_window() {
     return (wp.showCmd == SW_SHOWMAXIMIZED);
 }
 
+// Busca una ventana de DevTools desacoplada (título "DevTools - ...") de chrome.exe
+HWND find_devtools_window() {
+    HWND h = GetTopWindow(NULL);
+    while (h != NULL) {
+        char title[256] = {0};
+        GetWindowText(h, title, sizeof(title));
+        if (strncmp(title, "DevTools", 8) == 0 && IsWindowVisible(h) && is_chrome_window(h)) {
+            return h;
+        }
+        h = GetNextWindow(h, GW_HWNDNEXT);
+    }
+    return NULL;
+}
+
+// Cuenta las ventanas visibles de chrome.exe (DevTools recién abierto aparece
+// primero como una ventana negra sin título y tarda en recibir "DevTools - ...")
+int count_chrome_windows() {
+    int count = 0;
+    HWND h = GetTopWindow(NULL);
+    while (h != NULL) {
+        char cls[256] = {0};
+        char title[256] = {0};
+        GetClassName(h, cls, sizeof(cls));
+        GetWindowText(h, title, sizeof(title));
+        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) && is_chrome_window(h)) {
+            RECT r;
+            GetWindowRect(h, &r);
+            if (r.right - r.left > 200 && r.bottom - r.top > 200) count++;
+        }
+        h = GetNextWindow(h, GW_HWNDNEXT);
+    }
+    return count;
+}
+
+// Espera hasta timeout_ms a que exista la ventana de DevTools y la pone al frente
+BOOL wait_and_focus_devtools(int timeout_ms) {
+    for (int waited = 0; waited <= timeout_ms; waited += 1000) {
+        HWND dt = find_devtools_window();
+        if (dt != NULL) {
+            if (IsIconic(dt)) ShowWindow(dt, SW_RESTORE);
+            SetForegroundWindow(dt);
+            Sleep(2000);
+            if (is_window_active("Chrome_WidgetWin_1", "DevTools")) return TRUE;
+        }
+        Sleep(1000);
+    }
+    return FALSE;
+}
+
 BOOL open_devtools() {
-    WORD keys[] = {VK_CONTROL, VK_SHIFT, 0x4A}; // Ctrl + Shift + J
-    press_key_combination(keys, 3);
-
-    // Esperar a que se abra DevTools
-    Sleep(WAIT_TIME);
-
-    if (is_window_active("Chrome_WidgetWin_1", "DevTools")) {
+    // Si DevTools ya está abierto (p. ej. tardó en abrir en un intento anterior),
+    // no volver a pulsar Ctrl + Shift + J porque lo cerraría.
+    if (wait_and_focus_devtools(0)) {
+        log_message("DevTools ya estaba abierto.");
         return TRUE;
     }
 
-    // Las versiones nuevas de Chrome abren DevTools acoplado (dentro de la
+    HWND chrome = find_chrome_window();
+    if (chrome == NULL) return FALSE;
+    SetForegroundWindow(chrome);
+    Sleep(2000);
+
+    WORD keys[] = {VK_CONTROL, VK_SHIFT, 0x4A}; // Ctrl + Shift + J
+    press_key_combination(keys, 3);
+
+    // Esperar hasta 30 s a que se abra DevTools (amazon.com puede tardar en cargar)
+    if (wait_and_focus_devtools(30000)) {
+        return TRUE;
+    }
+
+    // Si ya hay una segunda ventana de Chrome, es DevTools todavía cargando: esperar más
+    if (count_chrome_windows() > 1) {
+        log_message("DevTools se está abriendo en ventana aparte. Esperando hasta 2 minutos...");
+        if (wait_and_focus_devtools(120000)) {
+            return TRUE;
+        }
+        return FALSE;
+    }
+
+    // Las versiones nuevas de Chrome pueden abrir DevTools acoplado (dentro de la
     // ventana del navegador). Se desacopla con el menú de comandos:
     // Ctrl + Shift + P -> "undock" -> Enter ("Undock into separate window")
+    // Si el foco no está en DevTools, Ctrl + Shift + P abre el diálogo de impresión
+    // del sistema: en ese caso se cierra con Escape y NO se pulsa Enter.
     log_message("DevTools está acoplado. Desacoplando con el menú de comandos...");
+    HWND before = GetForegroundWindow();
     WORD cmdKeys[] = {VK_CONTROL, VK_SHIFT, 0x50}; // Ctrl + Shift + P
     press_key_combination(cmdKeys, 3);
+    if (GetForegroundWindow() != before) {
+        log_message("Se abrió otra ventana (diálogo de impresión). Cancelando con Escape.");
+        press_key_with_verification(VK_ESCAPE);
+        return FALSE;
+    }
     type_text_fast("undock");
     Sleep(2000);
     press_key_with_verification(VK_RETURN);
 
     // Verificar que estamos en DevTools
-    return is_window_active("Chrome_WidgetWin_1", "DevTools");
+    return wait_and_focus_devtools(10000);
 }
 
 BOOL activate_vmware() {
-    return activate_window("VMwareUnityHostWndClass", "VMware");
+    return activate_window("VMUIFrame", "VMware Workstation");
 }
 
 // Función principal -- Flujo del programa
@@ -465,7 +588,7 @@ int main() {
     }
     
     // Obtener ventana de Chrome y forzar tamaño
-    HWND hwnd = FindWindow("Chrome_WidgetWin_1", NULL);
+    HWND hwnd = find_chrome_window();
     if (hwnd == NULL) {
         log_message("Error crítico: No se encontró la ventana de Chrome");
         close_log();
@@ -511,7 +634,7 @@ int main() {
         close_log();
         return 1;
     }
-    click_with_verification(931, 41);
+    click_with_verification(847, 37);
     Sleep(WAIT_TIME);
     
     // Click en el botón "Sitemaps" (regresa a la lista de sitemaps)
@@ -548,7 +671,7 @@ int main() {
         close_log();
         return 1;
     }
-    select_dropdown_option(960, 117, 300, 265); // opción "5s"
+    select_dropdown_option(960, 117, 300, 256); // opción "5s"
 
     // "Retraso de carga de página" = 4s (lista desplegable)
     if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
@@ -564,7 +687,7 @@ int main() {
         close_log();
         return 1;
     }
-    click_with_verification(117, 204);
+    click_with_verification(117, 214);
     
     // Esperar a que comience el scraping
     log_message("Scraping iniciado. Esperando 20 segundos...");
@@ -615,7 +738,7 @@ int main() {
         Sleep(30000);
 
         // Interactuar con la VM
-        if (!activate_window("VMwareUnityHostWndClass", "VMware")) {
+        if (!activate_window("VMUIFrame", "VMware Workstation")) {
             log_message("Error: No se pudo activar la ventana de VMware para interacción");
         }
     }

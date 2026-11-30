@@ -1,5 +1,5 @@
 // Coordenadas de pantalla (1920x1080, DevTools desacoplado y maximizado)
-// Web Scraper v1.114. Válidas para la interfaz en inglés y en español. Actualizadas 2026-11-21.
+// Web Scraper v1.114. Válidas para la interfaz en inglés y en español. Actualizadas 2026-11-29 (Chrome actual, sin aviso de idioma).
 
 // Aviso "DevTools is now available in Spanish" -> "Don't show again"
 // (si no aparece, el click cae en la pestaña Performance)
@@ -7,8 +7,8 @@ x: 365
 y: 47
 
 // Pestaña Web Scraper (barra de pestañas de DevTools)
-x: 931
-y: 41
+x: 847
+y: 37
 
 // Botón "Sitemaps"
 x: 52
@@ -38,12 +38,12 @@ y: 318
 x: 322
 y: 70
 
-// Lista "Intervalo de solicitud" / "Request interval" (x: 960, y: 117) -> opción "5s" (x: 300, y: 265)
-// opciones: 2s=159, 3s=194, 4s=229, 5s=265, 10s=300, 15s=335, 20s=370, 30s=405
+// Lista "Intervalo de solicitud" / "Request interval" (x: 960, y: 117) -> opción "5s" (x: 300, y: 256)
+// opciones: 2s=160, 3s=192, 4s=224, 5s=256, 10s=288, 15s=320, 20s=352, 30s=384
 
-// Lista "Retraso de carga de página" / "Page load delay" (x: 960, y: 161) -> opción "4s" (x: 300, y: 273)
-// opciones: 2s=203, 3s=238, 4s=273, 5s=309, 10s=344, 15s=379, 20s=414, 30s=449, 45s=485
+// Lista "Retraso de carga de página" / "Page load delay" (x: 960, y: 161) -> opción "4s" (x: 300, y: 272)
+// opciones: 2s=208, 3s=240, 4s=272, 5s=304, 10s=336, 15s=368, 20s=400, 30s=432, 45s=464
 
 // Botón "Iniciar extracción de datos" / "Start scraping" (inglés: x 13-146, español: x 13-223)
 x: 117
-y: 204
+y: 214
