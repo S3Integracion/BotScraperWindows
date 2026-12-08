@@ -1,5 +1,5 @@
 // Coordenadas de pantalla (1920x1080, DevTools desacoplado y maximizado)
-// Web Scraper v1.114. Válidas para la interfaz en inglés y en español. Actualizadas 2026-11-29 (Chrome actual, sin aviso de idioma).
+// Web Scraper v1.114. Válidas para la interfaz en inglés y en español. Actualizadas 2026-12-07 (Chrome 158, Web Scraper en inglés o español).
 
 // Aviso "DevTools is now available in Spanish" -> "Don't show again"
 // (si no aparece, el click cae en la pestaña Performance)
@@ -34,8 +34,8 @@ y: 285
 x: 300
 y: 318
 
-// Opción "Extraer datos" / "Scrape" (inglés: x 264-352, español: x 293-420)
-x: 322
+// Opción "Scrape" (inglés: x 240-320) / "Extraer datos" (español: x 266-381)
+x: 296
 y: 70
 
 // Lista "Intervalo de solicitud" / "Request interval" (x: 960, y: 117) -> opción "5s" (x: 300, y: 256)
@@ -44,6 +44,6 @@ y: 70
 // Lista "Retraso de carga de página" / "Page load delay" (x: 960, y: 161) -> opción "4s" (x: 300, y: 272)
 // opciones: 2s=208, 3s=240, 4s=272, 5s=304, 10s=336, 15s=368, 20s=400, 30s=432, 45s=464
 
-// Botón "Iniciar extracción de datos" / "Start scraping" (inglés: x 13-146, español: x 13-223)
+// Botón "Start scraping" / "Iniciar extracción de datos" (inglés: x 13-148, español: x 13-219)
 x: 117
 y: 214

@@ -151,13 +151,21 @@ BOOL is_chrome_window(HWND hwnd) {
     return found;
 }
 
-// Devuelve la ventana visible de Chrome más arriba en el orden Z
+// Devuelve la ventana principal del navegador Chrome (título "... - Google Chrome" y con
+// barra de título). Se descartan las ventanas auxiliares de chrome.exe, p. ej. la burbuja
+// de estado que muestra la URL al pasar el ratón sobre un enlace: también es una ventana
+// Chrome_WidgetWin_1 visible, sin título, y antes el bot la confundía con el navegador.
 HWND find_chrome_window() {
     HWND h = GetTopWindow(NULL);
     while (h != NULL) {
         char cls[256] = {0};
+        char title[256] = {0};
         GetClassName(h, cls, sizeof(cls));
-        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) && is_chrome_window(h)) {
+        GetWindowText(h, title, sizeof(title));
+        LONG style = GetWindowLong(h, GWL_STYLE);
+        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) &&
+            (style & WS_CAPTION) == WS_CAPTION && strstr(title, "Google Chrome") != NULL &&
+            is_chrome_window(h)) {
             return h;
         }
         h = GetNextWindow(h, GW_HWNDNEXT);
@@ -165,6 +173,44 @@ HWND find_chrome_window() {
     return NULL;
 }
 
+// TRUE si la ventana en primer plano es la ventana principal de Chrome o DevTools
+BOOL chrome_or_devtools_in_front() {
+    HWND h = GetForegroundWindow();
+    if (h == NULL || !is_chrome_window(h)) return FALSE;
+    char title[256] = {0};
+    GetWindowText(h, title, sizeof(title));
+    return strstr(title, "Google Chrome") != NULL || strncmp(title, "DevTools", 8) == 0;
+}
+
+// Aparta el cursor al borde derecho de la pantalla para que no quede sobre un enlace
+// de la página (eso crea la burbuja de estado de Chrome)
+void park_cursor() {
+    SetCursorPos(1915, 540);
+    Sleep(300);
+}
+
+// Pone una ventana en primer plano aunque Windows bloquee SetForegroundWindow
+// (pasa cuando el bot lo lanza el Programador de tareas y no el usuario)
+BOOL force_foreground(HWND hwnd) {
+    if (hwnd == NULL) return FALSE;
+    if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+    HWND fg = GetForegroundWindow();
+    if (fg == hwnd) return TRUE;
+    DWORD fgThread = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
+    DWORD myThread = GetCurrentThreadId();
+    BOOL attached = FALSE;
+    if (fgThread != 0 && fgThread != myThread) {
+        attached = AttachThreadInput(myThread, fgThread, TRUE);
+    }
+    // Pulsar y soltar Alt desbloquea el cambio de primer plano
+    keybd_event(VK_MENU, 0, 0, 0);
+    keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+    BringWindowToTop(hwnd);
+    BOOL ok = SetForegroundWindow(hwnd);
+    if (attached) AttachThreadInput(myThread, fgThread, FALSE);
+    return ok;
+}
+
 // Función para verificar si una ventana específica está activa
 BOOL is_window_active(const char* className, const char* windowTitle) {
     HWND hwnd = GetForegroundWindow();
@@ -240,7 +286,7 @@ BOOL activate_window(const char* className, const char* windowTitle) {
         }
         
         // Colocar la ventana en primer plano
-        SetForegroundWindow(hwnd);
+        force_foreground(hwnd);
         Sleep(WAIT_TIME); // Esperar a que la ventana tome el foco
         
         return is_window_active(className, windowTitle);
@@ -428,6 +474,7 @@ char* get_last_vm_path() {
 
 // Funciones para acciones específicas que se pueden reintentar
 BOOL launch_chrome() {
+    park_cursor();
     char command[1024];
     sprintf(command, "\"%s\" --new-window \"%s\" --window-size=1200,720 --window-position=0,0", CHROME_PATH, URL);
     WinExec(command, SW_SHOW);
@@ -468,33 +515,13 @@ HWND find_devtools_window() {
     return NULL;
 }
 
-// Cuenta las ventanas visibles de chrome.exe (DevTools recién abierto aparece
-// primero como una ventana negra sin título y tarda en recibir "DevTools - ...")
-int count_chrome_windows() {
-    int count = 0;
-    HWND h = GetTopWindow(NULL);
-    while (h != NULL) {
-        char cls[256] = {0};
-        char title[256] = {0};
-        GetClassName(h, cls, sizeof(cls));
-        GetWindowText(h, title, sizeof(title));
-        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) && is_chrome_window(h)) {
-            RECT r;
-            GetWindowRect(h, &r);
-            if (r.right - r.left > 200 && r.bottom - r.top > 200) count++;
-        }
-        h = GetNextWindow(h, GW_HWNDNEXT);
-    }
-    return count;
-}
-
 // Espera hasta timeout_ms a que exista la ventana de DevTools y la pone al frente
 BOOL wait_and_focus_devtools(int timeout_ms) {
     for (int waited = 0; waited <= timeout_ms; waited += 1000) {
         HWND dt = find_devtools_window();
         if (dt != NULL) {
             if (IsIconic(dt)) ShowWindow(dt, SW_RESTORE);
-            SetForegroundWindow(dt);
+            force_foreground(dt);
             Sleep(2000);
             if (is_window_active("Chrome_WidgetWin_1", "DevTools")) return TRUE;
         }
@@ -511,26 +538,21 @@ BOOL open_devtools() {
         return TRUE;
     }
 
+    park_cursor();
     HWND chrome = find_chrome_window();
-    if (chrome == NULL) return FALSE;
-    SetForegroundWindow(chrome);
+    if (chrome == NULL) {
+        log_message("No se encontró la ventana principal de Chrome.");
+        return FALSE;
+    }
+    force_foreground(chrome);
     Sleep(2000);
 
     WORD keys[] = {VK_CONTROL, VK_SHIFT, 0x4A}; // Ctrl + Shift + J
     press_key_combination(keys, 3);
 
-    // Esperar hasta 30 s a que se abra DevTools (amazon.com puede tardar en cargar)
-    if (wait_and_focus_devtools(30000)) {
+    // Esperar hasta 60 s a que se abra DevTools (amazon.com puede tardar en cargar)
+    if (wait_and_focus_devtools(60000)) {
         return TRUE;
-    }
-
-    // Si ya hay una segunda ventana de Chrome, es DevTools todavía cargando: esperar más
-    if (count_chrome_windows() > 1) {
-        log_message("DevTools se está abriendo en ventana aparte. Esperando hasta 2 minutos...");
-        if (wait_and_focus_devtools(120000)) {
-            return TRUE;
-        }
-        return FALSE;
     }
 
     // Las versiones nuevas de Chrome pueden abrir DevTools acoplado (dentro de la
@@ -539,6 +561,12 @@ BOOL open_devtools() {
     // Si el foco no está en DevTools, Ctrl + Shift + P abre el diálogo de impresión
     // del sistema: en ese caso se cierra con Escape y NO se pulsa Enter.
     log_message("DevTools está acoplado. Desacoplando con el menú de comandos...");
+    force_foreground(chrome);
+    Sleep(1000);
+    if (!chrome_or_devtools_in_front()) {
+        log_message("Chrome no está en primer plano. No se envían teclas para no escribir en otra ventana.");
+        return FALSE;
+    }
     HWND before = GetForegroundWindow();
     WORD cmdKeys[] = {VK_CONTROL, VK_SHIFT, 0x50}; // Ctrl + Shift + P
     press_key_combination(cmdKeys, 3);
@@ -557,6 +585,78 @@ BOOL open_devtools() {
 
 BOOL activate_vmware() {
     return activate_window("VMUIFrame", "VMware Workstation");
+}
+
+// Cuenta las ventanas del navegador Chrome (título "... - Google Chrome"). Al iniciar el
+// scraping, Web Scraper abre una ventana nueva, así que este número aumenta.
+int count_browser_windows() {
+    int count = 0;
+    HWND h = GetTopWindow(NULL);
+    while (h != NULL) {
+        char cls[256] = {0};
+        char title[256] = {0};
+        GetClassName(h, cls, sizeof(cls));
+        GetWindowText(h, title, sizeof(title));
+        LONG style = GetWindowLong(h, GWL_STYLE);
+        if (strcmp(cls, "Chrome_WidgetWin_1") == 0 && IsWindowVisible(h) &&
+            (style & WS_CAPTION) == WS_CAPTION && strstr(title, "Google Chrome") != NULL &&
+            is_chrome_window(h)) {
+            count++;
+        }
+        h = GetNextWindow(h, GW_HWNDNEXT);
+    }
+    return count;
+}
+
+// Activa DevTools y hace un click; FALSE si no se pudo activar la ventana
+BOOL devtools_click(int x, int y, const char* what) {
+    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
+        log_message("Error: No se pudo activar DevTools para: %s", what);
+        return FALSE;
+    }
+    log_message("%s", what);
+    click_with_verification(x, y);
+    return TRUE;
+}
+
+// Selecciona el sitemap, configura los tiempos e inicia el scraping.
+// Devuelve TRUE solo si se abrió la ventana de scraping de Web Scraper.
+BOOL configure_and_start_scrape() {
+    // Botón "Sitemaps" (regresa a la lista de sitemaps)
+    if (!devtools_click(52, 70, "Botón Sitemaps")) return FALSE;
+    Sleep(WAIT_TIME);
+
+    // Sitemap de este bot en la lista
+    if (!devtools_click(SITEMAP_X, SITEMAP_Y, "Seleccionar sitemap")) return FALSE;
+    Sleep(WAIT_TIME);
+
+    // Opción "Scrape" (inglés, x 240-320) / "Extraer datos" (español, x 266-381).
+    // x=296 cae dentro del botón en ambos idiomas.
+    if (!devtools_click(296, 70, "Opción Scrape / Extraer datos")) return FALSE;
+    Sleep(WAIT_TIME);
+
+    // "Request interval" / "Intervalo entre solicitudes" = 5s
+    if (!devtools_click(960, 117, "Abrir lista Request interval")) return FALSE;
+    click_with_verification(300, 256); // opción "5s"
+
+    // "Page load delay" / "Retardo de carga de página" = 4s
+    if (!devtools_click(960, 161, "Abrir lista Page load delay")) return FALSE;
+    click_with_verification(300, 273); // opción "4s"
+
+    // Botón "Start scraping" / "Iniciar extracción de datos"
+    int before = count_browser_windows();
+    if (!devtools_click(117, 214, "Botón Start scraping")) return FALSE;
+    park_cursor();
+
+    // Web Scraper abre una ventana nueva de Chrome al empezar
+    for (int waited = 0; waited < 30000; waited += 1000) {
+        if (count_browser_windows() > before) {
+            return TRUE;
+        }
+        Sleep(1000);
+    }
+    log_message("No se abrió la ventana de scraping de Web Scraper.");
+    return FALSE;
 }
 
 // Función principal -- Flujo del programa
@@ -588,6 +688,7 @@ int main() {
     }
     
     // Obtener ventana de Chrome y forzar tamaño
+    park_cursor();
     HWND hwnd = find_chrome_window();
     if (hwnd == NULL) {
         log_message("Error crítico: No se encontró la ventana de Chrome");
@@ -596,7 +697,7 @@ int main() {
     }
     
     SetWindowPos(hwnd, HWND_TOP, WIN_X, WIN_Y, WIN_WIDTH, WIN_HEIGHT, SWP_SHOWWINDOW);
-    SetForegroundWindow(hwnd);
+    force_foreground(hwnd);
     Sleep(WAIT_TIME);
     
     // Abrir DevTools con reintento
@@ -637,61 +738,18 @@ int main() {
     click_with_verification(847, 37);
     Sleep(WAIT_TIME);
     
-    // Click en el botón "Sitemaps" (regresa a la lista de sitemaps)
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para el botón de sitemap");
-        close_log();
-        return 1;
+    // Selecciona el sitemap, configura e inicia el scraping (hasta 3 intentos)
+    BOOL scrape_ok = FALSE;
+    for (int attempt = 1; attempt <= MAX_RETRIES && !scrape_ok; attempt++) {
+        log_message("Configurando e iniciando scraping (intento %d de %d)...", attempt, MAX_RETRIES);
+        scrape_ok = configure_and_start_scrape();
     }
-    click_with_verification(52, 70);
-    Sleep(WAIT_TIME);
-
-    // Click en el sitemap 3 de la lista
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para seleccionar el sitemap");
-        close_log();
-        return 1;
+    if (scrape_ok) {
+        log_message("Scraping iniciado: se abrió la ventana de Web Scraper. Esperando 20 segundos...");
+        Sleep(20000);
+    } else {
+        log_message("ERROR: No se pudo iniciar el scraping del sitemap %d después de %d intentos.", SITEMAP_NUMBER, MAX_RETRIES);
     }
-    click_with_verification(SITEMAP_X, SITEMAP_Y);
-    Sleep(WAIT_TIME);
-
-    // Click en la opción "Extraer datos" / "Scrape" del menú del sitemap.
-    // x=322 cae dentro del botón en ambos idiomas (inglés: 264-352, español: 293-420)
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para Extraer datos");
-        close_log();
-        return 1;
-    }
-    click_with_verification(322, 70);
-    Sleep(WAIT_TIME);
-
-    // "Intervalo de solicitud" = 5s (lista desplegable)
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para el Intervalo de solicitud");
-        close_log();
-        return 1;
-    }
-    select_dropdown_option(960, 117, 300, 256); // opción "5s"
-
-    // "Retraso de carga de página" = 4s (lista desplegable)
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para el Retraso de carga de página");
-        close_log();
-        return 1;
-    }
-    select_dropdown_option(960, 161, 300, 273); // opción "4s"
-
-    // Click en el botón "Iniciar extracción de datos" / "Start scraping"
-    if (!activate_window("Chrome_WidgetWin_1", "DevTools")) {
-        log_message("Error: No se pudo activar la ventana para iniciar la extracción");
-        close_log();
-        return 1;
-    }
-    click_with_verification(117, 214);
-    
-    // Esperar a que comience el scraping
-    log_message("Scraping iniciado. Esperando 20 segundos...");
-    Sleep(20000);
     
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -762,6 +820,5 @@ int main() {
     // Cerrar el archivo de log
     close_log();
     
-    return 0;
-
+    return scrape_ok ? 0 : 2;
 }
